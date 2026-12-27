@@ -3,9 +3,13 @@ import os, subprocess, sys, json, glob, time
 os.environ.setdefault("TOKENIZERS_PARALLELISM","false")
 print("GPU:", subprocess.run(["nvidia-smi","--query-gpu=name,memory.total","--format=csv,noheader"],capture_output=True,text=True).stdout.strip())
 subprocess.run([sys.executable,"-m","pip","install","-q","-U","transformers","peft","trl","datasets","accelerate"],check=True)
-subprocess.run(["git","clone","--depth","1","https://github.com/VKeyboard/muslim-training-data","/kaggle/working/mdata"],check=True)
+import shutil
+shutil.rmtree("/kaggle/working/mdata", ignore_errors=True)
+r=subprocess.run(["git","clone","--depth","1","https://github.com/VKeyboard/muslim-training-data","/kaggle/working/mdata"],capture_output=True,text=True)
+print("clone rc:",r.returncode, (r.stderr or "")[-200:])
+print("files:",os.listdir("/kaggle/working/mdata")[:8])
 DATA="/kaggle/working/mdata/stage1_quran.jsonl"
-LIMIT=5000
+LIMIT=int(os.environ.get("LIMIT","5000"))
 rows=[]
 with open(DATA,encoding="utf-8") as f:
     for line in f:
