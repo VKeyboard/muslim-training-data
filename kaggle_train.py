@@ -30,7 +30,9 @@ def render(ex):
     except Exception: t="".join(f"<|{m['role']}|>\n{m['content']}\n" for m in ex["messages"])
     return {"text":t}
 ds=Dataset.from_list([render(x) for x in rows])
-m=AutoModelForCausalLM.from_pretrained(BASE,torch_dtype=torch.bfloat16)
+BF16=bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
+print("bf16:",BF16)
+m=AutoModelForCausalLM.from_pretrained(BASE,torch_dtype=torch.bfloat16 if BF16 else torch.float16)
 m.config.use_cache=False
 cfg=LoraConfig(r=32,lora_alpha=64,lora_dropout=0.05,bias="none",task_type="CAUSAL_LM",
     target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"])
@@ -38,9 +40,13 @@ m=get_peft_model(m,cfg); m.print_trainable_parameters()
 args=SFTConfig(output_dir="/kaggle/working/adapter",num_train_epochs=1,per_device_train_batch_size=4,
     gradient_accumulation_steps=4,learning_rate=1e-4,lr_scheduler_type="cosine",warmup_steps=20,
     logging_steps=25,save_strategy="no",max_length=1024,dataset_text_field="text",
-    bf16=True,fp16=False,report_to=[])
+    bf16=BF16,fp16=not BF16,report_to=[])
 t0=time.time()
-SFTTrainer(model=m,args=args,train_dataset=ds,processing_class=tok).train()
+import traceback
+try:
+    SFTTrainer(model=m,args=args,train_dataset=ds,processing_class=tok).train()
+except Exception:
+    print("TRAIN_FAILED"); traceback.print_exc(); raise SystemExit(1)
 print(f"train_seconds={time.time()-t0:.0f}")
 m.save_pretrained("/kaggle/working/adapter"); tok.save_pretrained("/kaggle/working/adapter")
 merged=AutoModelForCausalLM.from_pretrained(BASE,torch_dtype=torch.float16)
