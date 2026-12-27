@@ -1,65 +1,78 @@
-# مسلم — تدريب LoRA + تصدير GGUF (خلية واحدة، Kaggle T4)
-import os, subprocess, sys, json, glob, time
-os.environ.setdefault("TOKENIZERS_PARALLELISM","false")
-print("GPU:", subprocess.run(["nvidia-smi","--query-gpu=name,memory.total","--format=csv,noheader"],capture_output=True,text=True).stdout.strip())
-subprocess.run([sys.executable,"-m","pip","install","-q","-U","transformers","peft","trl","datasets","accelerate"],check=True)
-import shutil
+import os, subprocess, sys, json, glob, time, urllib.request, shutil
+import torch
+print("GPU:", subprocess.run(["nvidia-smi","--query-gpu=name,memory.total","--format=csv,noheader"],capture_output=True,text=True).stdout.strip(), flush=True)
+subprocess.run([sys.executable,"-m","pip","install","-q","-U","transformers","peft","datasets","accelerate"],check=True)
 shutil.rmtree("/kaggle/working/mdata", ignore_errors=True)
 r=subprocess.run(["git","clone","--depth","1","https://github.com/VKeyboard/muslim-training-data","/kaggle/working/mdata"],capture_output=True,text=True)
-print("clone rc:",r.returncode, (r.stderr or "")[-200:])
-print("files:",os.listdir("/kaggle/working/mdata")[:8])
-DATA="/kaggle/working/mdata/stage1_quran.jsonl"
-LIMIT=int(os.environ.get("LIMIT","5000"))
+print("clone rc:",r.returncode,flush=True)
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from peft import LoraConfig, get_peft_model, PeftModel
+BASE="Qwen/Qwen3-0.6B"; LIMIT=3000; MAXLEN=512; BS=8; ACC=2; LR=1e-4; EPOCHS=1
 rows=[]
-with open(DATA,encoding="utf-8") as f:
+with open("/kaggle/working/mdata/stage1_quran.jsonl",encoding="utf-8") as f:
     for line in f:
         line=line.strip()
         if line: rows.append(json.loads(line))
         if len(rows)>=LIMIT: break
-print("examples:",len(rows))
-import torch
-from datasets import Dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer
-from peft import LoraConfig, get_peft_model
-from trl import SFTTrainer, SFTConfig
-BASE="Qwen/Qwen3-0.6B"
+print("examples:",len(rows),flush=True)
 tok=AutoTokenizer.from_pretrained(BASE)
 if tok.pad_token is None: tok.pad_token=tok.eos_token
-def render(ex):
+def enc(ex):
     try: t=tok.apply_chat_template(ex["messages"],tokenize=False)
     except Exception: t="".join(f"<|{m['role']}|>\n{m['content']}\n" for m in ex["messages"])
-    return {"text":t}
-ds=Dataset.from_list([render(x) for x in rows])
-BF16=bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported())
-print("bf16:",BF16)
-m=AutoModelForCausalLM.from_pretrained(BASE,torch_dtype=torch.bfloat16 if BF16 else torch.float16)
-m.config.use_cache=False
-cfg=LoraConfig(r=32,lora_alpha=64,lora_dropout=0.05,bias="none",task_type="CAUSAL_LM",
-    target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"])
-m=get_peft_model(m,cfg); m.print_trainable_parameters()
-args=SFTConfig(output_dir="/kaggle/working/adapter",num_train_epochs=1,per_device_train_batch_size=4,
-    gradient_accumulation_steps=4,learning_rate=1e-4,lr_scheduler_type="cosine",warmup_steps=20,
-    logging_steps=25,save_strategy="no",max_length=1024,dataset_text_field="text",
-    bf16=BF16,fp16=not BF16,report_to=[])
-t0=time.time()
-import traceback
-try:
-    SFTTrainer(model=m,args=args,train_dataset=ds,processing_class=tok).train()
-except Exception:
-    print("TRAIN_FAILED"); traceback.print_exc(); raise SystemExit(1)
-print(f"train_seconds={time.time()-t0:.0f}")
-m.save_pretrained("/kaggle/working/adapter"); tok.save_pretrained("/kaggle/working/adapter")
-merged=AutoModelForCausalLM.from_pretrained(BASE,torch_dtype=torch.float16)
-from peft import PeftModel
-merged=PeftModel.from_pretrained(merged,"/kaggle/working/adapter").merge_and_unload()
+    return tok(t,truncation=True,max_length=MAXLEN,padding=False)["input_ids"]
+data=[x for x in (enc(e) for e in rows) if len(x)>8]
+print("encoded:",len(data),flush=True)
+FP16=torch.cuda.is_available()
+model=AutoModelForCausalLM.from_pretrained(BASE,torch_dtype=torch.float16 if FP16 else torch.float32)
+if FP16: model=model.cuda()
+model.gradient_checkpointing_enable()
+model=get_peft_model(model,LoraConfig(r=16,lora_alpha=32,lora_dropout=0.05,bias="none",task_type="CAUSAL_LM",
+    target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]))
+model.print_trainable_parameters()
+opt=torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],lr=LR)
+scaler=torch.amp.GradScaler("cuda",enabled=FP16)
+import random
+random.seed(0); random.shuffle(data)
+t0=time.time(); step=0; losses=[]
+model.train()
+for epoch in range(EPOCHS):
+    for i in range(0,len(data)-BS,BS):
+        chunk=[data[j] for j in range(i,i+BS)]
+        mx=max(len(c) for c in chunk)
+        ids=torch.tensor([c+[tok.pad_token_id]*(mx-len(c)) for c in chunk],device="cuda" if FP16 else "cpu")
+        am=(ids!=tok.pad_token_id).long()
+        with torch.autocast("cuda",dtype=torch.float16,enabled=FP16):
+            out=model(input_ids=ids,attention_mask=am,labels=ids)
+            loss=out.loss/ACC
+        scaler.scale(loss).backward()
+        losses.append(float(out.loss))
+        if (i//BS+1)%ACC==0:
+            scaler.step(opt); scaler.update(); opt.zero_grad(set_to_none=True); step+=1
+            if step%25==0: print(f"step {step} loss {sum(losses[-25:])/len(losses[-25:]):.4f} {time.time()-t0:.0f}s",flush=True)
+print(f"train_seconds={time.time()-t0:.0f} steps={step}",flush=True)
+model.save_pretrained("/kaggle/working/adapter"); tok.save_pretrained("/kaggle/working/adapter")
+del model
+base=AutoModelForCausalLM.from_pretrained(BASE,torch_dtype=torch.float16)
+merged=PeftModel.from_pretrained(base,"/kaggle/working/adapter").merge_and_unload()
 merged.save_pretrained("/kaggle/working/merged"); tok.save_pretrained("/kaggle/working/merged")
+del merged, base
 subprocess.run(["git","clone","--depth","1","https://github.com/ggml-org/llama.cpp","/kaggle/working/llama.cpp"],check=True)
 subprocess.run([sys.executable,"/kaggle/working/llama.cpp/convert_hf_to_gguf.py","/kaggle/working/merged","--outfile","/kaggle/working/muslim-f16.gguf","--outtype","f16"],check=True)
-print("F16:",os.path.getsize("/kaggle/working/muslim-f16.gguf"))
+print("F16",os.path.getsize("/kaggle/working/muslim-f16.gguf"),flush=True)
 subprocess.run(["cmake","-S","/kaggle/working/llama.cpp","-B","/kaggle/working/llama.cpp/build","-DGGML_NATIVE=OFF"],check=True)
 subprocess.run(["cmake","--build","/kaggle/working/llama.cpp/build","-j","--target","llama-quantize"],check=True)
+sizes={"f16":os.path.getsize("/kaggle/working/muslim-f16.gguf"),"train_seconds":int(time.time()-t0),"steps":step,"examples":len(data)}
 for q in ["Q6_K","Q8_0"]:
     out=f"/kaggle/working/muslim-{q}.gguf"
     subprocess.run(["/kaggle/working/llama.cpp/build/bin/llama-quantize","/kaggle/working/muslim-f16.gguf",out,q],check=True)
-    print(q, os.path.getsize(out))
-print("DONE")
+    sizes[q]=os.path.getsize(out); print(q,sizes[q],flush=True)
+print("SIZES",json.dumps(sizes),flush=True)
+try:
+    req=urllib.request.Request("https://muslim-bot.ahmedalking-xxxx00pr.workers.dev/tg/muslim-d9d76a646749/note",
+        data=json.dumps({"text":json.dumps(sizes)}).encode(),
+        headers={"content-type":"application/json","x-seed":"muslim-d9d76a646749"})
+    print(urllib.request.urlopen(req,timeout=30).read().decode()[:80],flush=True)
+except Exception as e:
+    print("note failed",e,flush=True)
+print("DONE",flush=True)
