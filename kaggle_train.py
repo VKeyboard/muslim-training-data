@@ -32,7 +32,7 @@ cfg=LoraConfig(r=32,lora_alpha=64,lora_dropout=0.05,bias="none",task_type="CAUSA
     target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"])
 m=get_peft_model(m,cfg); m.print_trainable_parameters()
 args=SFTConfig(output_dir="/kaggle/working/adapter",num_train_epochs=1,per_device_train_batch_size=4,
-    gradient_accumulation_steps=4,learning_rate=1e-4,lr_scheduler_type="cosine",warmup_ratio=0.03,
+    gradient_accumulation_steps=4,learning_rate=1e-4,lr_scheduler_type="cosine",warmup_steps=20,
     logging_steps=25,save_strategy="no",max_length=1024,dataset_text_field="text",
     bf16=True,fp16=False,report_to=[])
 t0=time.time()
