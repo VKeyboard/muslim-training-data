@@ -7,7 +7,7 @@ r=subprocess.run(["git","clone","--depth","1","https://github.com/VKeyboard/musl
 print("clone rc:",r.returncode,flush=True)
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from peft import LoraConfig, get_peft_model, PeftModel
-BASE="Qwen/Qwen3-0.6B"; MAXLEN=640; BS=8; ACC=2; LR=8e-5; EPOCHS=1
+BASE="Qwen/Qwen3-0.6B"; MAXLEN=640; BS=2; ACC=8; LR=8e-5; EPOCHS=1
 rows=[]
 import glob as _g
 for p in sorted(_g.glob("/kaggle/working/mdata/stage*.jsonl")):
