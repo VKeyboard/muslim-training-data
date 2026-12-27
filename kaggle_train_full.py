@@ -8,6 +8,12 @@ print("clone rc:",r.returncode,flush=True)
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from peft import LoraConfig, get_peft_model, PeftModel
 BASE="Qwen/Qwen3-0.6B"; MAXLEN=640; BS=2; ACC=8; LR=8e-5; EPOCHS=1
+START=0          # أول خطوة (للإكمال من جلسة سابقة)
+STEPS_MAX=1300   # آخر خطوة في الجلسة دي
+REPO="ahmedalking-tts/muslim-qwen3-06b"
+if os.environ.get("HF_TOKEN"):
+    open("/kaggle/working/hf.txt","w").write(os.environ["HF_TOKEN"].strip())
+ADAPTER_ZIP="adapter1.zip"
 rows=[]
 import glob as _g
 for p in sorted(_g.glob("/kaggle/working/mdata/stage*.jsonl")):
@@ -32,6 +38,17 @@ model.gradient_checkpointing_enable()
 model=get_peft_model(model,LoraConfig(r=16,lora_alpha=32,lora_dropout=0.05,bias="none",task_type="CAUSAL_LM",
     target_modules=["q_proj","k_proj","v_proj","o_proj","gate_proj","up_proj","down_proj"]))
 model.print_trainable_parameters()
+if START>0:
+    import zipfile
+    url=f"https://huggingface.co/{REPO}/resolve/main/{ADAPTER_ZIP}"
+    print("resume from",url,flush=True)
+    urllib.request.urlretrieve(url,"/kaggle/working/adapter1.zip")
+    with zipfile.ZipFile("/kaggle/working/adapter1.zip") as z: z.extractall("/kaggle/working/adapter1")
+    import safetensors.torch as _st
+    from peft import set_peft_model_state_dict
+    sd=_st.load_file("/kaggle/working/adapter1/adapter_model.safetensors")
+    set_peft_model_state_dict(model,sd)
+    print("resumed ok",flush=True)
 opt=torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],lr=LR)
 scaler=torch.amp.GradScaler("cuda",enabled=FP16)
 import random
@@ -52,8 +69,18 @@ for epoch in range(EPOCHS):
         if (i//BS+1)%ACC==0:
             scaler.step(opt); scaler.update(); opt.zero_grad(set_to_none=True); step+=1
             if step%25==0: print(f"step {step} loss {sum(losses[-25:])/len(losses[-25:]):.4f} {time.time()-t0:.0f}s",flush=True)
+            if step>=STEPS_MAX: break
+    if step>=STEPS_MAX: break
 print(f"train_seconds={time.time()-t0:.0f} steps={step}",flush=True)
 model.save_pretrained("/kaggle/working/adapter"); tok.save_pretrained("/kaggle/working/adapter")
+print(f"CHECKPOINT steps={step} secs={time.time()-t0:.0f}",flush=True)
+try:
+    subprocess.run(["bash","-lc","cd /kaggle/working && zip -qr adapter_save.zip adapter"],check=True)
+    subprocess.run(["bash","-lc",f"cd /kaggle/working && HF_TOKEN=$(cat /kaggle/working/hf.txt) hf upload {REPO} adapter_save.zip {ADAPTER_ZIP} --private"],check=False)
+    print("adapter uploaded",flush=True)
+except Exception as e: print("adapter upload failed",e,flush=True)
+if step>=STEPS_MAX:
+    print("PHASE_STOP",step,flush=True); sys.exit(0)
 del model
 base=AutoModelForCausalLM.from_pretrained(BASE,torch_dtype=torch.float16)
 merged=PeftModel.from_pretrained(base,"/kaggle/working/adapter").merge_and_unload()
