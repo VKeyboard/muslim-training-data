@@ -8,12 +8,12 @@ print("clone rc:",r.returncode,flush=True)
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from peft import LoraConfig, get_peft_model, PeftModel
 BASE="Qwen/Qwen3-0.6B"; MAXLEN=640; BS=2; ACC=8; LR=8e-5; EPOCHS=1
-START=1300       # إكمال من جلسة ١
+START=1300       # إكمال
 STEPS_MAX=99999  # باقي الجولة الكاملة
 REPO="ahmedalking-tts/muslim-qwen3-06b"
 if os.environ.get("HF_TOKEN"):
     open("/kaggle/working/hf.txt","w").write(os.environ["HF_TOKEN"].strip())
-ADAPTER_ZIP="adapter1.zip"
+ADAPTER_ZIP="ckpt.zip"
 rows=[]
 import glob as _g
 for p in sorted(_g.glob("/kaggle/working/mdata/stage*.jsonl")):
@@ -43,8 +43,8 @@ if START>0:
     url=f"https://huggingface.co/{REPO}/resolve/main/{ADAPTER_ZIP}"
     print("resume from",url,flush=True)
     _rq=urllib.request.Request(url, headers={"Authorization":"Bearer "+os.environ.get("HF_TOKEN","")})
-    open("/kaggle/working/adapter1.zip","wb").write(urllib.request.urlopen(_rq,timeout=180).read())
-    with zipfile.ZipFile("/kaggle/working/adapter1.zip") as z: z.extractall("/kaggle/working")
+    open("/kaggle/working/ckpt.zip","wb").write(urllib.request.urlopen(_rq,timeout=180).read())
+    with zipfile.ZipFile("/kaggle/working/ckpt.zip") as z: z.extractall("/kaggle/working")
     import safetensors.torch as _st
     from peft import set_peft_model_state_dict
     sd=_st.load_file("/kaggle/working/adapter/adapter_model.safetensors")
@@ -70,6 +70,14 @@ for epoch in range(EPOCHS):
         if (i//BS+1)%ACC==0:
             scaler.step(opt); scaler.update(); opt.zero_grad(set_to_none=True); step+=1
             if step%25==0: print(f"step {step} loss {sum(losses[-25:])/len(losses[-25:]):.4f} {time.time()-t0:.0f}s",flush=True)
+            if step%200==0:
+                try:
+                    model.save_pretrained("/kaggle/working/adapter"); tok.save_pretrained("/kaggle/working/adapter")
+                    open("/kaggle/working/ckpt_step.txt","w").write(str(step))
+                    subprocess.run(["bash","-lc","cd /kaggle/working && rm -f ckpt.zip && zip -qr ckpt.zip adapter"],check=True)
+                    subprocess.run(["bash","-lc","cd /kaggle/working && HF_TOKEN=$(cat hf.txt) hf upload "+REPO+" ckpt.zip ckpt.zip --private && HF_TOKEN=$(cat hf.txt) hf upload "+REPO+" ckpt_step.txt ckpt_step.txt --private"],check=False)
+                    print(f"CKPT_SAVED {step}",flush=True)
+                except Exception as e: print("ckpt fail",e,flush=True)
             if step>=STEPS_MAX: break
     if step>=STEPS_MAX: break
 print(f"train_seconds={time.time()-t0:.0f} steps={step}",flush=True)
