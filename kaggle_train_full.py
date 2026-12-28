@@ -42,7 +42,8 @@ if START>0:
     import zipfile
     url=f"https://huggingface.co/{REPO}/resolve/main/{ADAPTER_ZIP}"
     print("resume from",url,flush=True)
-    urllib.request.urlretrieve(url,"/kaggle/working/adapter1.zip")
+    _rq=urllib.request.Request(url, headers={"Authorization":"Bearer "+os.environ.get("HF_TOKEN","")})
+    open("/kaggle/working/adapter1.zip","wb").write(urllib.request.urlopen(_rq,timeout=180).read())
     with zipfile.ZipFile("/kaggle/working/adapter1.zip") as z: z.extractall("/kaggle/working/adapter1")
     import safetensors.torch as _st
     from peft import set_peft_model_state_dict
