@@ -4,6 +4,7 @@ import os, subprocess, sys, json, urllib.request, zipfile, time
 t0=time.time()
 print("CPU export start", flush=True)
 subprocess.run([sys.executable,"-m","pip","install","-q","-U","transformers","peft","safetensors"],check=True)
+os.makedirs("/kaggle/working",exist_ok=True)
 REPO="ahmedalking-tts/muslim-qwen3-06b"; TOK=os.environ.get("HF_TOKEN","")
 open("/kaggle/working/hf.txt","w").write(TOK)
 def dl(name,dest):
