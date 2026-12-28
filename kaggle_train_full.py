@@ -44,10 +44,10 @@ if START>0:
     print("resume from",url,flush=True)
     _rq=urllib.request.Request(url, headers={"Authorization":"Bearer "+os.environ.get("HF_TOKEN","")})
     open("/kaggle/working/adapter1.zip","wb").write(urllib.request.urlopen(_rq,timeout=180).read())
-    with zipfile.ZipFile("/kaggle/working/adapter1.zip") as z: z.extractall("/kaggle/working/adapter1")
+    with zipfile.ZipFile("/kaggle/working/adapter1.zip") as z: z.extractall("/kaggle/working")
     import safetensors.torch as _st
     from peft import set_peft_model_state_dict
-    sd=_st.load_file("/kaggle/working/adapter1/adapter_model.safetensors")
+    sd=_st.load_file("/kaggle/working/adapter/adapter_model.safetensors")
     set_peft_model_state_dict(model,sd)
     print("resumed ok",flush=True)
 opt=torch.optim.AdamW([p for p in model.parameters() if p.requires_grad],lr=LR)
