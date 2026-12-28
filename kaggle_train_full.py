@@ -42,8 +42,16 @@ if START>0:
     import zipfile
     url=f"https://huggingface.co/{REPO}/resolve/main/{ADAPTER_ZIP}"
     print("resume from",url,flush=True)
-    _rq=urllib.request.Request(url, headers={"Authorization":"Bearer "+os.environ.get("HF_TOKEN","")})
-    open("/kaggle/working/ckpt.zip","wb").write(urllib.request.urlopen(_rq,timeout=180).read())
+    def _dl(name):
+        u=f"https://huggingface.co/{REPO}/resolve/main/{name}"
+        rq=urllib.request.Request(u, headers={"Authorization":"Bearer "+os.environ.get("HF_TOKEN","")})
+        return urllib.request.urlopen(rq,timeout=300).read()
+    try:
+        open("/kaggle/working/ckpt.zip","wb").write(_dl("ckpt.zip"))
+        print("resume source: ckpt.zip",flush=True)
+    except Exception as e:
+        print("ckpt.zip missing, fallback adapter1.zip",e,flush=True)
+        open("/kaggle/working/ckpt.zip","wb").write(_dl("adapter1.zip"))
     with zipfile.ZipFile("/kaggle/working/ckpt.zip") as z: z.extractall("/kaggle/working")
     import safetensors.torch as _st
     from peft import set_peft_model_state_dict
