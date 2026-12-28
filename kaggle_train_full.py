@@ -8,8 +8,8 @@ print("clone rc:",r.returncode,flush=True)
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from peft import LoraConfig, get_peft_model, PeftModel
 BASE="Qwen/Qwen3-0.6B"; MAXLEN=640; BS=2; ACC=8; LR=8e-5; EPOCHS=1
-START=0          # أول خطوة (للإكمال من جلسة سابقة)
-STEPS_MAX=1300   # آخر خطوة في الجلسة دي
+START=1300       # إكمال من جلسة ١
+STEPS_MAX=99999  # باقي الجولة الكاملة
 REPO="ahmedalking-tts/muslim-qwen3-06b"
 if os.environ.get("HF_TOKEN"):
     open("/kaggle/working/hf.txt","w").write(os.environ["HF_TOKEN"].strip())
